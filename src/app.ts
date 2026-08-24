@@ -4,6 +4,7 @@ import { healthRouter } from './routes/health';
 import { membersRouter } from './routes/members';
 import { depositsRouter } from './routes/deposits';
 import { pspCallbacksRouter } from './routes/pspCallbacks';
+import { walletsRouter } from './routes/wallets';
 import { HttpError } from './lib/errors';
 
 const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
@@ -28,6 +29,7 @@ export function createApp() {
   app.use('/members', membersRouter);
   app.use('/deposits', depositsRouter);
   app.use('/psp/callbacks', pspCallbacksRouter);
+  app.use('/wallets', walletsRouter);
   // Mount your new routes here.
 
   app.use(errorHandler);
