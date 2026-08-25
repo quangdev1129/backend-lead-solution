@@ -70,7 +70,7 @@ export async function handlePspCallback(
     }
 
     // Credit the wallet and accrue the turnover requirement.
-    // Lock order is always deposit -> wallet (see plan.md §6) so two transactions can never deadlock
+    // Lock order is always deposit -> wallet (see DECISIONS.md) so two transactions can never deadlock
     // by locking the same two rows in opposite order.
     const wallet = await Wallet.findOne({
       where: { id: deposit.walletId },

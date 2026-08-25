@@ -1,6 +1,6 @@
 'use strict';
 
-// Cumulative turnover gate (see plan.md §7 / DECISIONS.md): both columns only ever increase.
+// Cumulative turnover gate (see DECISIONS.md): both columns only ever increase.
 // turnover_required rises on each completed deposit (amount * multiplier); turnover_accrued rises
 // on each wager. A withdrawal is allowed once turnover_accrued >= turnover_required.
 module.exports = {

@@ -81,10 +81,10 @@ codebase), so two transactions can never deadlock by acquiring the same two rows
 Two layers, doing two different jobs:
 
 1. **The row lock is the actual mechanism.** `SELECT ... FOR UPDATE` on the `deposits` row by
-   `psp_reference`, then check `status !== 'pending'` and no-op if so. This alone handles both
-   sequential duplicates (second call sees the already-flipped status) and concurrent duplicates
-   (second transaction is blocked from even reading the row until the first commits, so it never
-   sees the stale `pending` state).
+   `psp_reference`, then acknowledge only an exact repeat of its terminal status. This handles both
+   sequential duplicates (the second call sees the already-flipped status) and concurrent duplicates
+   (the second transaction waits, then sees the committed status). An opposite terminal status is an
+   invalid state-machine transition and returns `409`; it is never silently treated as a duplicate.
 2. **The partial unique index on `wallet_txs (ref_type, ref_id)` is a backstop, not the mechanism.**
    If the locking logic above ever has a gap — a future refactor drops the lock, a code path forgets
    it — a second insert for the same deposit collides on this index and throws, instead of silently
@@ -113,9 +113,9 @@ spec — no approval flow built), not the wallet's.
 The spec requires deciding what happens when the callback's `amount` disagrees with the deposit's
 stored `amount`, and documenting it. Policy: **the deposit's own amount (fixed at creation in A1) is
 the only amount ever credited; the callback's `amount` is a cross-check, never a source of truth.**
-If present and it disagrees, the callback is rejected with `409` and a body naming both
-(`expectedAmount`, `callbackAmount`) — and critically, **the deposit's state is left `pending`**,
-not flipped to `failed`. Reasoning:
+The callback amount is required. If it disagrees, the callback is rejected with `409` and a body
+naming both (`expectedAmount`, `callbackAmount`). State is never changed by a mismatched delivery: a
+pending deposit stays pending, and a terminal deposit stays in its existing terminal state. Reasoning:
 
 - Crediting whatever amount the callback claims would let a compromised or buggy PSP credit an
   arbitrary amount — the deposit amount quoted at A1 is the only number we've committed to before
@@ -125,8 +125,8 @@ not flipped to `failed`. Reasoning:
   not proof the payment failed. Leaving it `pending` means a corrected retry (or manual
   reconciliation) can still land normally later, and the state machine's "invalid transitions are
   rejected, not silently applied" rule is satisfied without over-committing to `failed`.
-- `amount` is optional in the callback payload (not every caller may echo it); when absent, no
-  cross-check is performed and the deposit's own amount is credited as normal.
+- The comparison also runs for duplicate deliveries, so an inconsistent retry is not acknowledged
+  as a valid duplicate.
 
 ## Corrections from a spec re-read
 
@@ -159,8 +159,9 @@ quality — not auth, deployment, or exhaustive trivial coverage):
   assign back from a real "create payment" call.
 - No withdrawal-confirmation/payout callback (see above) — withdrawals stop at `Pending`.
 - Per-deposit turnover waterfall (see "Turnover model").
-- Input validation covers shape and sign (positive decimal strings, UUIDs) via `zod` + `money.ts`'s
-  `dec()`, not exhaustive business-rule validation (e.g. deposit amount ceilings, currency codes).
+- Input validation enforces canonical positive decimal strings that fit `DECIMAL(36,18)` exactly,
+  plus UUID and PostgreSQL integer bounds. Product-level policies such as per-transaction limits and
+  currency support remain out of scope.
 - No rate limiting, structured logging/observability, or pagination on any list-shaped resource
   (none of A1–A4 needed one).
 
@@ -168,8 +169,8 @@ quality — not auth, deployment, or exhaustive trivial coverage):
 
 This solution was built with **Claude Code** (Anthropic) as a pair-programming assistant across the
 full implementation — schema design, service logic, route handlers, and tests were AI-generated
-against an implementation plan (`plan.md`) that was reviewed step-by-step rather than accepted as one
-batch: each of A1–A4 was implemented, migrated, tested against a real Postgres instance, and
+against an implementation plan (retained in the initial commit) that was reviewed step-by-step rather
+than accepted as one batch: each of A1–A4 was implemented, migrated, tested against a real Postgres instance, and
 committed individually. The design decisions with real trade-offs — the cumulative turnover model,
 debiting withdrawals immediately, the unknown-`pspRef` response code, the amount-mismatch policy,
 `FOR UPDATE` over optimistic/advisory locking — were surfaced explicitly with reasoning before being
@@ -177,3 +178,9 @@ implemented, and are recorded above so they can be defended in an interview inde
 the code. The gaps in "Corrections from a spec re-read" were also caught by AI, on an explicit
 instruction to re-read the literal spec against the implementation rather than trust the earlier
 summary — a discipline worth naming since it's the kind of check a careless pass would have skipped.
+
+**OpenAI Codex** was then used for a final independent requirements audit and implementation pass. It
+identified and helped fix decimal precision/range validation, conflicting terminal PSP transitions,
+the required callback amount, missing ledger/rollback/cross-operation concurrency tests, provider
+reference namespacing in the Part B design, and stale submission documentation. I reviewed the final
+diff and own the resulting behavior and decisions.

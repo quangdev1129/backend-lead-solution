@@ -1,6 +1,9 @@
-# Mini Wallet Service - Starter
+# Mini Wallet Service — Backend Lead Submission
 
-This is the starter codebase for the Backend Lead take-home. The task itself is described in [`../readme.md`](../readme.md).
+This repository contains my implementation of the
+[99Tech Backend Lead take-home challenge](https://github.com/99techteam/leadership-code-challenges/tree/main/backend-lead).
+Implementation trade-offs are documented in [`DECISIONS.md`](DECISIONS.md); the multi-provider
+callback design is in [`DESIGN-PSP.md`](DESIGN-PSP.md).
 
 ## Stack
 
