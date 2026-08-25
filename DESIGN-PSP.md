@@ -71,19 +71,28 @@ a second engineer reviews signature verification, amount conversion, and status 
 
 ## Sketch
 
-```text
-POST /psp/:provider/callbacks (raw bytes)
-                  │
-                  ▼
-        Adapter registry + config ─────► secrets manager
-                  │
-                  ▼ verify + normalize
-  { providerCode, externalRef, eventId?, status, amount }
-                  │
-                  ▼
-       provider-agnostic processor
-       ├─ dedupe event ID (when supplied)
-       ├─ lock deposit by (provider, externalRef)
-       ├─ validate amount + state transition
-       └─ wallet update + append-only ledger (one DB transaction)
+```mermaid
+flowchart TD
+    A["POST /psp/:provider/callbacks<br/>(raw bytes)"] --> B["Adapter registry + config"]
+    B --> S[("Secrets manager")]
+    B --> C["verify + normalize"]
+    C --> D["NormalizedEvent<br/>{ providerCode, externalRef, eventId?, status, amount }"]
+    D --> E["Provider-agnostic processor"]
+
+    subgraph Processor [" "]
+        direction TB
+        P1["1 . dedupe event ID (when supplied)"]
+        P2["2 . lock deposit by (provider, externalRef)"]
+        P3["3 . validate amount + state transition"]
+        P4["4 . wallet update + append-only ledger<br/>(one DB transaction)"]
+        P1 --> P2 --> P3 --> P4
+    end
+
+    E --> P1
 ```
+
+The flow separates provider-specific trust concerns from the shared money-movement path. The adapter
+first verifies the callback against provider configuration and secrets, then emits one canonical
+event. The core processor deduplicates and locks before checking amount and state, so retries and
+concurrent deliveries cannot move money twice. Finally, the wallet update and append-only ledger
+entry commit in one database transaction: either both succeed, or neither does.
