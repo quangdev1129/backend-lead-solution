@@ -106,4 +106,24 @@ describe('POST /withdrawals', () => {
     const after = await wallet(memberId);
     expect(after.balance).toBe('39.000000000000000000');
   });
+
+  it('keeps the wallet correct when a deposit callback and withdrawal run concurrently', async () => {
+    const memberId = await createMember('callback-versus-withdrawal');
+    await depositAndConfirm(memberId, '100.00', 0);
+
+    const pending = await request(app)
+      .post('/deposits')
+      .send({ memberId, amount: '50.00', turnoverMultiplier: 0 });
+    const [callback, withdrawal] = await Promise.all([
+      request(app)
+        .post('/psp/callbacks')
+        .send({ pspRef: pending.body.pspRef, status: 'completed', amount: '50.00' }),
+      request(app).post('/withdrawals').send({ memberId, amount: '80.00' }),
+    ]);
+
+    expect(callback.status).toBe(200);
+    expect(withdrawal.status).toBe(201);
+    const after = await wallet(memberId);
+    expect(after.balance).toBe('70.000000000000000000');
+  });
 });

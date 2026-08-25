@@ -79,6 +79,27 @@ describe('POST /psp/callbacks', () => {
     expect(txs).toHaveLength(1);
   });
 
+  it('serializes concurrent callbacks for different deposits on the same wallet', async () => {
+    const memberId = await createMember('shared-wallet-callbacks');
+    const firstDeposit = await createDeposit(memberId, '40.00', 1);
+    const secondDeposit = await createDeposit(memberId, '50.00', 2);
+
+    const [first, second] = await Promise.all([
+      request(app)
+        .post('/psp/callbacks')
+        .send({ pspRef: firstDeposit.pspRef, status: 'completed', amount: '40.00' }),
+      request(app)
+        .post('/psp/callbacks')
+        .send({ pspRef: secondDeposit.pspRef, status: 'completed', amount: '50.00' }),
+    ]);
+
+    expect([first.status, second.status]).toEqual([200, 200]);
+    const walletRes = await request(app).get(`/members/${memberId}/wallet`);
+    expect(walletRes.body.balance).toBe('90.000000000000000000');
+    expect(walletRes.body.turnoverRequired).toBe('140.000000000000000000');
+    expect(await WalletTx.count({ where: { walletId: walletRes.body.id, type: 'deposit' } })).toBe(2);
+  });
+
   it('marks the deposit failed and does not touch the wallet on a failed callback', async () => {
     const memberId = await createMember('grace01');
     const deposit = await createDeposit(memberId, '50.00', 3);

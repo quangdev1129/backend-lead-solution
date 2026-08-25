@@ -6,7 +6,8 @@
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { sequelize } from '../src/db/sequelize';
-import '../src/db/models';
+import { WalletTx } from '../src/db/models';
+import { dec } from '../src/lib/money';
 
 const app = createApp();
 
@@ -124,5 +125,13 @@ describe('End-to-end: deposit -> callback -> wager -> withdrawal', () => {
 
     wallet = await getWallet(memberId);
     expect(wallet.balance).toBe('0.000000000000000000');
+
+    // The materialized balance must remain exactly reconstructible from the append-only ledger.
+    const ledger = await WalletTx.findAll({ where: { walletId: wallet.id } });
+    const reconstructedBalance = ledger.reduce((sum, tx) => sum.plus(dec(tx.amount)), dec('0'));
+    expect(reconstructedBalance.toFixed(18)).toBe(wallet.balance);
+    expect(ledger.filter((tx) => tx.type === 'deposit')).toHaveLength(2);
+    expect(ledger.filter((tx) => tx.type === 'wager')).toHaveLength(2);
+    expect(ledger.filter((tx) => tx.type === 'withdrawal')).toHaveLength(2);
   });
 });
