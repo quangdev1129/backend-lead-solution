@@ -30,29 +30,28 @@ Beyond the given `members`/`wallets`:
 
 ## Turnover model: cumulative gate, not per-deposit waterfall
 
-The spec is actually explicit here, not ambiguous (on a careful re-read): "each completed deposit
-adds a turnover requirement of `amount × turnoverMultiplier`... a member may only withdraw when
-their accrued turnover ≥ **total required turnover**." That's a cumulative gate across the whole
-wallet, not a per-deposit waterfall (where wagers would be consumed against whichever specific
-deposit is still locked, with partial unlocks) — so this one turned out to be spec-mandated rather
-than a scope cut I had to choose. Implementation: `turnover_required` (sum of `amount × multiplier`
-over completed deposits) and `turnover_accrued` (sum of wager amounts) each only ever increase, and
-a withdrawal is gated on `turnover_accrued >= turnover_required`. Nothing is decremented after a
-withdrawal, so there's no double-spend-of-turnover risk: a new deposit simply raises
-`turnover_required` again, and previously-satisfied turnover stays satisfied.
+The spec says a member can withdraw once their **total** accrued turnover meets the **total**
+required turnover across the whole wallet — one running gate, not a per-deposit system where each
+deposit unlocks separately. This was the spec's own call, not a choice I had to make. Implementation
+is two numbers per wallet, both of which only ever go up:
 
-**Known limitation this exposes:** because A3 wagers are debit-only — there's no win/payout
-mechanism in this scope to credit money back — the total turnover a member can ever accrue from a
-*single* deposit is capped by that deposit's own amount. A deposit with `turnoverMultiplier >= 1`
-therefore can't be fully unlocked *and* leave any of its own balance withdrawable — satisfying its
-requirement means wagering it down to zero. This isn't a bug so much as an honest seam in a
-4-endpoint slice of a system that would, in reality, need a wager-settlement step to let the same
-funds be wagered (and partially returned) repeatedly. The tests that need "turnover satisfied, funds
-still available to withdraw" (`withdrawals.test.ts`, `e2e.test.ts`) work around it the only way the
-integer-multiplier model allows: a second deposit at `turnoverMultiplier: 0` adds spare balance
-without raising the requirement. Flagging this explicitly rather than leaving it to be discovered: a
-production version needs that settlement endpoint before multiplier-based turnover is meaningful on
-a single deposit.
+- `turnover_required` = sum of `amount × turnoverMultiplier` over every completed deposit.
+- `turnover_accrued` = sum of every wager amount.
+- A withdrawal is allowed only when `turnover_accrued >= turnover_required`.
+
+Neither number is ever decreased, even after a withdrawal — so there's no way to "double-spend"
+turnover that was already counted. If a member deposits again, `turnover_required` simply goes up;
+whatever turnover they already built stays counted.
+
+**Known limitation this creates:** wagers only take money away (there's no win/payout feature in
+this scope to add money back), so the most turnover a *single* deposit can ever generate is capped
+at that deposit's own amount. That means a deposit with `turnoverMultiplier >= 1` can either be
+fully unlocked, or leave some of its own money withdrawable — not both; unlocking it fully means
+wagering it all the way down to zero. This isn't a bug, just an honest gap in a 4-endpoint slice —
+a real system would need a "settle a wager, credit some money back" step to let the same funds be
+wagered and partially returned. The tests that need "turnover satisfied, money still withdrawable"
+(`withdrawals.test.ts`, `e2e.test.ts`) work around it the only way this model allows: a second
+deposit with `turnoverMultiplier: 0`, which adds spare balance without raising the requirement.
 
 ## Concurrency strategy: pessimistic row locks
 
