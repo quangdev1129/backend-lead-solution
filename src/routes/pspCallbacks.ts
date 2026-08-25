@@ -1,25 +1,15 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import * as pspCallbackService from '../services/pspCallbackService';
-import { dec } from '../lib/money';
 import { ConflictError } from '../lib/errors';
+import { positiveDecimalAmountSchema } from '../lib/validation';
 
 export const pspCallbacksRouter = Router();
-
-const decimalString = z.string().refine((v) => {
-  try {
-    dec(v);
-    return true;
-  } catch {
-    return false;
-  }
-}, 'must be a decimal string');
 
 const callbackBody = z.object({
   pspRef: z.string().min(1),
   status: z.enum(['completed', 'failed']),
-  // Optional: not every caller may echo it, but cross-checked against the deposit when present.
-  amount: decimalString.optional(),
+  amount: positiveDecimalAmountSchema,
 });
 
 pspCallbacksRouter.post('/', async (req, res, next) => {
@@ -38,6 +28,13 @@ pspCallbacksRouter.post('/', async (req, res, next) => {
       throw new ConflictError('callback amount does not match the deposit amount', {
         expectedAmount: result.expectedAmount,
         callbackAmount: result.callbackAmount,
+      });
+    }
+
+    if (result.outcome === 'invalid_transition') {
+      throw new ConflictError('invalid deposit status transition', {
+        currentStatus: result.currentStatus,
+        requestedStatus: result.requestedStatus,
       });
     }
 

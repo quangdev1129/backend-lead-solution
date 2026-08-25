@@ -7,15 +7,19 @@ export type PspCallbackStatus = 'completed' | 'failed';
 export type PspCallbackOutcome =
   | { outcome: 'not_found' }
   | { outcome: 'already_processed'; deposit: Deposit }
+  | {
+      outcome: 'invalid_transition';
+      deposit: Deposit;
+      currentStatus: 'completed' | 'failed';
+      requestedStatus: PspCallbackStatus;
+    }
   | { outcome: 'amount_mismatch'; deposit: Deposit; expectedAmount: string; callbackAmount: string }
   | { outcome: 'processed'; deposit: Deposit };
 
 export async function handlePspCallback(
   pspReference: string,
   status: PspCallbackStatus,
-  // Spec: "The amount in the callback may differ from the deposit amount. Decide what to do and
-  // document it." Optional because not every caller may echo it back, but checked whenever present.
-  callbackAmount?: string,
+  callbackAmount: string,
 ): Promise<PspCallbackOutcome> {
   return sequelize.transaction(async (t) => {
     // Lock the deposit row first. A second, concurrent call for the same psp_reference blocks here
@@ -31,28 +35,38 @@ export async function handlePspCallback(
       return { outcome: 'not_found' };
     }
 
-    // Already handled by an earlier call (sequential duplicate, or we were the one waiting on the
-    // lock above while a concurrent duplicate went first) — no-op, report current state.
-    if (deposit.status !== 'pending') {
-      return { outcome: 'already_processed', deposit };
-    }
-
-    if (status === 'failed') {
-      await deposit.update({ status: 'failed' }, { transaction: t });
-      return { outcome: 'processed', deposit };
-    }
-
-    // status === 'completed'. If the PSP's reported amount disagrees with what we quoted at deposit
-    // creation, don't credit an amount we can't verify against a fixed, known-good number: reject
+    // The PSP-reported amount is part of every callback contract. Check it even on retries so an
+    // inconsistent delivery is never acknowledged as a valid duplicate.
+    // If it disagrees with what we quoted at deposit creation, don't credit an amount we can't
+    // verify against a fixed, known-good number: reject
     // this callback attempt without transitioning the deposit's state (it stays 'pending', so a
     // corrected retry or manual reconciliation can still land later) — see DECISIONS.md.
-    if (callbackAmount !== undefined && !dec(callbackAmount).isEqualTo(dec(deposit.amount))) {
+    if (!dec(callbackAmount).isEqualTo(dec(deposit.amount))) {
       return {
         outcome: 'amount_mismatch',
         deposit,
         expectedAmount: deposit.amount,
         callbackAmount,
       };
+    }
+
+    // Only an exact repeat of the terminal status is an idempotent duplicate. An opposite terminal
+    // status is an invalid state-machine transition and must be rejected explicitly.
+    if (deposit.status === status) {
+      return { outcome: 'already_processed', deposit };
+    }
+    if (deposit.status !== 'pending') {
+      return {
+        outcome: 'invalid_transition',
+        deposit,
+        currentStatus: deposit.status,
+        requestedStatus: status,
+      };
+    }
+
+    if (status === 'failed') {
+      await deposit.update({ status: 'failed' }, { transaction: t });
+      return { outcome: 'processed', deposit };
     }
 
     // Credit the wallet and accrue the turnover requirement.

@@ -83,7 +83,9 @@ describe('POST /psp/callbacks', () => {
     const memberId = await createMember('grace01');
     const deposit = await createDeposit(memberId, '50.00', 3);
 
-    const res = await request(app).post('/psp/callbacks').send({ pspRef: deposit.pspRef, status: 'failed' });
+    const res = await request(app)
+      .post('/psp/callbacks')
+      .send({ pspRef: deposit.pspRef, status: 'failed', amount: '50.00' });
 
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('failed');
@@ -93,7 +95,9 @@ describe('POST /psp/callbacks', () => {
   });
 
   it('handles an unknown pspRef gracefully', async () => {
-    const res = await request(app).post('/psp/callbacks').send({ pspRef: 'does-not-exist', status: 'completed' });
+    const res = await request(app)
+      .post('/psp/callbacks')
+      .send({ pspRef: 'does-not-exist', status: 'completed', amount: '50.00' });
 
     expect(res.status).toBe(404);
   });
@@ -121,14 +125,45 @@ describe('POST /psp/callbacks', () => {
     expect(retry.body.status).toBe('completed');
   });
 
-  it('processes a completed callback that omits amount (no cross-check performed)', async () => {
+  it('requires the callback amount', async () => {
     const memberId = await createMember('henry02');
     const deposit = await createDeposit(memberId, '50.00', 3);
 
     const res = await request(app).post('/psp/callbacks').send({ pspRef: deposit.pspRef, status: 'completed' });
-    expect(res.status).toBe(200);
 
-    const walletRes = await request(app).get(`/members/${memberId}/wallet`);
-    expect(walletRes.body.balance).toBe('50.000000000000000000');
+    expect(res.status).toBe(400);
+  });
+
+  it.each([
+    ['failed', 'completed'],
+    ['completed', 'failed'],
+  ] as const)('rejects the invalid terminal transition %s -> %s', async (firstStatus, secondStatus) => {
+    const memberId = await createMember(`transition-${firstStatus}`);
+    const deposit = await createDeposit(memberId, '50.00', 3);
+
+    const first = await request(app)
+      .post('/psp/callbacks')
+      .send({ pspRef: deposit.pspRef, status: firstStatus, amount: '50.00' });
+    expect(first.status).toBe(200);
+
+    const second = await request(app)
+      .post('/psp/callbacks')
+      .send({ pspRef: deposit.pspRef, status: secondStatus, amount: '50.00' });
+    expect(second.status).toBe(409);
+    expect(second.body.details).toEqual({ currentStatus: firstStatus, requestedStatus: secondStatus });
+  });
+
+  it('rejects an inconsistent amount on a duplicate callback', async () => {
+    const memberId = await createMember('henry03');
+    const deposit = await createDeposit(memberId, '50.00', 3);
+
+    await request(app)
+      .post('/psp/callbacks')
+      .send({ pspRef: deposit.pspRef, status: 'completed', amount: '50.00' });
+    const retry = await request(app)
+      .post('/psp/callbacks')
+      .send({ pspRef: deposit.pspRef, status: 'completed', amount: '51.00' });
+
+    expect(retry.status).toBe(409);
   });
 });
