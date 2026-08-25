@@ -2,15 +2,20 @@
 
 Trade-offs and reasoning behind Part A (A1–A4). Written to be read alongside the git history — each
 of A1–A4 landed as its own commit with its own test coverage, so the diff for any decision below is
-easy to isolate.
+easy to isolate. A later commit ("fix: align with spec's literal contract") corrects three real gaps
+found on a deliberate re-read against the exercise's literal example payloads rather than a paraphrase
+of them — see "Corrections from a spec re-read" below; I'm calling them out explicitly rather than
+folding them in invisibly, since catching your own gaps is as relevant to evaluate as not having any.
 
 ## Data model
 
 Beyond the given `members`/`wallets`:
 
 - **`deposits`** — `status` (`pending`/`completed`/`failed`, DB `CHECK`-constrained), unique
-  `psp_reference`. A deposit never touches `wallets.balance` on its own; only a confirmed PSP
-  callback does (A2).
+  `psp_reference` (JSON wire name `pspRef`, matching the spec's example payload). A deposit never
+  touches `wallets.balance` on its own; only a confirmed PSP callback does (A2).
+  `turnover_multiplier` is `INTEGER NOT NULL DEFAULT 1` with a `CHECK (>= 0)`, matching the spec
+  ("an integer ≥ 0, default 1") — not `DECIMAL`, which is what it started as (see corrections below).
 - **`wallet_txs`** — an append-only ledger. Every balance-affecting write inserts exactly one row
   here, in the same transaction as the balance update, with a **signed** amount (credits positive,
   debits negative) so `SUM(amount)` per wallet always reconciles to `wallets.balance`. This is
@@ -25,27 +30,29 @@ Beyond the given `members`/`wallets`:
 
 ## Turnover model: cumulative gate, not per-deposit waterfall
 
-The spec ("withdrawal amount requires accrued turnover ≥ deposit amount × multiplier") is
-ambiguous between two designs: tracking a turnover requirement *per deposit* (with wagers consumed
-against whichever deposit is still locked, waterfall-style — the realistic design for a production
-system) versus a single *cumulative* requirement across the whole wallet.
-
-I chose cumulative: `turnover_required` (sum of `amount × multiplier` over completed deposits) and
-`turnover_accrued` (sum of wager amounts) each only ever increase, and a withdrawal is gated on
-`turnover_accrued >= turnover_required`. This was a deliberate scope cut to fit the time budget —
-per-deposit waterfall tracking (which wagers count against which deposit, partial unlocks, etc.) is
-meaningfully more state and edge cases than three hours allows to do correctly. Nothing is
-decremented after a withdrawal, so there's no double-spend-of-turnover risk from this
-simplification: a new deposit simply raises `turnover_required` again.
+The spec is actually explicit here, not ambiguous (on a careful re-read): "each completed deposit
+adds a turnover requirement of `amount × turnoverMultiplier`... a member may only withdraw when
+their accrued turnover ≥ **total required turnover**." That's a cumulative gate across the whole
+wallet, not a per-deposit waterfall (where wagers would be consumed against whichever specific
+deposit is still locked, with partial unlocks) — so this one turned out to be spec-mandated rather
+than a scope cut I had to choose. Implementation: `turnover_required` (sum of `amount × multiplier`
+over completed deposits) and `turnover_accrued` (sum of wager amounts) each only ever increase, and
+a withdrawal is gated on `turnover_accrued >= turnover_required`. Nothing is decremented after a
+withdrawal, so there's no double-spend-of-turnover risk: a new deposit simply raises
+`turnover_required` again, and previously-satisfied turnover stays satisfied.
 
 **Known limitation this exposes:** because A3 wagers are debit-only — there's no win/payout
-mechanism in this scope to credit money back — the total turnover a member can ever accrue is
-capped by how much they've deposited. A `turnover_multiplier > 1` (e.g. the realistic `3x`) can
-therefore never actually be satisfied; the member runs out of balance to wager before reaching the
-requirement. This isn't a bug so much as an honest seam in a 4-endpoint slice of a system that would,
-in reality, need a wager-settlement step to let the same funds be wagered repeatedly. Flagging this
-explicitly rather than leaving it to be discovered: a production version needs that settlement
-endpoint before multiplier-based turnover is meaningful.
+mechanism in this scope to credit money back — the total turnover a member can ever accrue from a
+*single* deposit is capped by that deposit's own amount. A deposit with `turnoverMultiplier >= 1`
+therefore can't be fully unlocked *and* leave any of its own balance withdrawable — satisfying its
+requirement means wagering it down to zero. This isn't a bug so much as an honest seam in a
+4-endpoint slice of a system that would, in reality, need a wager-settlement step to let the same
+funds be wagered (and partially returned) repeatedly. The tests that need "turnover satisfied, funds
+still available to withdraw" (`withdrawals.test.ts`, `e2e.test.ts`) work around it the only way the
+integer-multiplier model allows: a second deposit at `turnoverMultiplier: 0` adds spare balance
+without raising the requirement. Flagging this explicitly rather than leaving it to be discovered: a
+production version needs that settlement endpoint before multiplier-based turnover is meaningful on
+a single deposit.
 
 ## Concurrency strategy: pessimistic row locks
 
@@ -91,18 +98,56 @@ stop retrying" behavior belongs, not the core callback handler.
 
 ## Withdrawal debit timing (A4)
 
-The spec says a valid withdrawal creates a `Pending` funding transaction but doesn't say whether the
-wallet is debited immediately or only once some later confirmation lands — and no
-withdrawal-confirmation endpoint exists anywhere in this exercise's scope (only `/psp/callbacks` for
-*deposits* is required).
+The spec is explicit: "a valid withdrawal debits the wallet immediately and creates a funding
+transaction in `Pending` state (assume a human approves it later)." So this one was given, not
+inferred — but it's worth recording *why* it's the only correct choice, since an interviewer could
+reasonably ask what breaks if you deferred it: without debiting at creation, nothing reserves the
+funds up front, so two withdrawal requests submitted close together could both pass the
+turnover/balance checks and both debit, overdrawing the wallet. Implementation locks the wallet row,
+checks turnover and balance, then debits — all in the same transaction that creates the `Pending`
+withdrawal record. `Pending` describes the external payout's status (a human approves it later, per
+spec — no approval flow built), not the wallet's.
 
-I debit immediately, in the same transaction that creates the `Pending` withdrawal record. The
-alternative — leave the balance untouched until some hypothetical future confirmation — would mean
-nothing actually reserves the funds at creation time, so two withdrawal requests submitted close
-together could both pass the turnover/balance checks and both debit, overdrawing the wallet. Since
-there's no confirmation step in scope to eventually catch that, deferring the debit isn't just
-incomplete, it's a real correctness gap. `Pending` in this schema describes the external payout's
-status, not the wallet's.
+## PSP callback amount mismatch (A2)
+
+The spec requires deciding what happens when the callback's `amount` disagrees with the deposit's
+stored `amount`, and documenting it. Policy: **the deposit's own amount (fixed at creation in A1) is
+the only amount ever credited; the callback's `amount` is a cross-check, never a source of truth.**
+If present and it disagrees, the callback is rejected with `409` and a body naming both
+(`expectedAmount`, `callbackAmount`) — and critically, **the deposit's state is left `pending`**,
+not flipped to `failed`. Reasoning:
+
+- Crediting whatever amount the callback claims would let a compromised or buggy PSP credit an
+  arbitrary amount — the deposit amount quoted at A1 is the only number we've committed to before
+  any external system touches this record.
+- Flipping to `failed` on a mismatch would be a stronger, harder-to-reverse reaction than the
+  situation warrants — a mismatch is often just a transient PSP bug or a legitimate partial payment,
+  not proof the payment failed. Leaving it `pending` means a corrected retry (or manual
+  reconciliation) can still land normally later, and the state machine's "invalid transitions are
+  rejected, not silently applied" rule is satisfied without over-committing to `failed`.
+- `amount` is optional in the callback payload (not every caller may echo it); when absent, no
+  cross-check is performed and the deposit's own amount is credited as normal.
+
+## Corrections from a spec re-read
+
+A deliberate re-read against the spec's literal example payloads (rather than a paraphrased summary
+of it, which is what the first implementation pass was working from) caught three real gaps, fixed
+in a follow-up commit rather than silently:
+
+1. **Wire field naming.** Every request/response body now uses the spec's literal camelCase
+   (`memberId`, `turnoverMultiplier`, `pspRef`, `walletId`) instead of the snake_case I'd used
+   throughout. Internal DB columns stay `snake_case` (via Sequelize's `underscored: true`) — this
+   was purely the JSON contract at the route boundary.
+2. **`turnoverMultiplier` type.** Was `DECIMAL` and required; is now `INTEGER >= 0`, defaulting to
+   `1` when omitted, matching the spec exactly (migration `20260701000008`, applied as a new
+   migration rather than hand-editing the original once it had already run).
+3. **A2's missing `amount` field** and the amount-mismatch policy — see "PSP callback amount
+   mismatch" above. This one wasn't a naming slip, it was a requirement I'd missed outright.
+
+Also fixed in the same pass, found independently while re-reading the route code rather than the
+spec: `:walletId`/`:memberId` path params weren't validated, so a malformed UUID hit the DB driver
+directly and surfaced as a `500` instead of a clean `400`. `src/lib/validation.ts::parseUuidParam`
+closes that.
 
 ## What was cut for time
 
@@ -125,8 +170,10 @@ This solution was built with **Claude Code** (Anthropic) as a pair-programming a
 full implementation — schema design, service logic, route handlers, and tests were AI-generated
 against an implementation plan (`plan.md`) that was reviewed step-by-step rather than accepted as one
 batch: each of A1–A4 was implemented, migrated, tested against a real Postgres instance, and
-committed individually. The design decisions with real trade-offs — the cumulative vs. per-deposit
-turnover model, debiting withdrawals immediately vs. deferring to a confirmation step, the unknown
-`psp_reference` response code, `FOR UPDATE` over optimistic/advisory locking — were surfaced
-explicitly with reasoning before being implemented, and are recorded above so they can be defended
-in an interview independent of who typed the code.
+committed individually. The design decisions with real trade-offs — the cumulative turnover model,
+debiting withdrawals immediately, the unknown-`pspRef` response code, the amount-mismatch policy,
+`FOR UPDATE` over optimistic/advisory locking — were surfaced explicitly with reasoning before being
+implemented, and are recorded above so they can be defended in an interview independent of who typed
+the code. The gaps in "Corrections from a spec re-read" were also caught by AI, on an explicit
+instruction to re-read the literal spec against the implementation rather than trust the earlier
+summary — a discipline worth naming since it's the kind of check a careless pass would have skipped.

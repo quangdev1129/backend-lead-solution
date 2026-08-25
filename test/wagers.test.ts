@@ -17,16 +17,14 @@ afterAll(async () => {
   await sequelize.close();
 });
 
-async function createFundedWallet(username: string, amount: string, turnoverMultiplier = '3') {
+async function createFundedWallet(username: string, amount: string, turnoverMultiplier = 3) {
   const memberRes = await request(app).post('/members').send({ username });
   const memberId = memberRes.body.member.id as string;
 
-  const depositRes = await request(app)
-    .post('/deposits')
-    .send({ member_id: memberId, amount, turnover_multiplier: turnoverMultiplier });
+  const depositRes = await request(app).post('/deposits').send({ memberId, amount, turnoverMultiplier });
   await request(app)
     .post('/psp/callbacks')
-    .send({ psp_reference: depositRes.body.psp_reference, status: 'completed' });
+    .send({ pspRef: depositRes.body.pspRef, status: 'completed', amount });
 
   const walletRes = await request(app).get(`/members/${memberId}/wallet`);
   return walletRes.body.id as string;
@@ -52,6 +50,11 @@ describe('POST /wallets/:walletId/wagers', () => {
 
     const res = await request(app).post(`/wallets/${walletId}/wagers`).send({ amount: '10.01' });
     expect(res.status).toBe(422);
+  });
+
+  it('rejects a malformed walletId with 400, not 500', async () => {
+    const res = await request(app).post('/wallets/not-a-uuid/wagers').send({ amount: '10' });
+    expect(res.status).toBe(400);
   });
 
   it('prevents overdraft under concurrent wagers', async () => {

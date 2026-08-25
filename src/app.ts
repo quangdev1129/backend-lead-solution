@@ -14,7 +14,7 @@ const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     return;
   }
   if (err instanceof HttpError) {
-    res.status(err.status).json({ error: err.name, message: err.message });
+    res.status(err.status).json({ error: err.name, message: err.message, ...(err.details && { details: err.details }) });
     return;
   }
   // eslint-disable-next-line no-console

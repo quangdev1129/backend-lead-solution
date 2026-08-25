@@ -7,7 +7,7 @@ import { NotFoundError } from '../lib/errors';
 export interface CreateDepositParams {
   memberId: string;
   amount: string;
-  turnoverMultiplier: string;
+  turnoverMultiplier: number;
 }
 
 // No real PSP is wired up for this exercise. In a real integration this reference would come back

@@ -23,21 +23,41 @@ async function createMember(username: string) {
 }
 
 describe('POST /deposits', () => {
-  it('creates a pending deposit with a psp_reference, and does not move funds yet', async () => {
+  it('creates a pending deposit with a pspRef, and does not move funds yet', async () => {
     const memberId = await createMember('bob01');
 
     const res = await request(app)
       .post('/deposits')
-      .send({ member_id: memberId, amount: '50.00', turnover_multiplier: '3' });
+      .send({ memberId, amount: '50.00', turnoverMultiplier: 3 });
 
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('pending');
-    expect(res.body.transaction_id).toBeDefined();
-    expect(res.body.psp_reference).toBeDefined();
+    expect(res.body.id).toBeDefined();
+    expect(res.body.pspRef).toBeDefined();
+    expect(res.body.turnoverMultiplier).toBe(3);
 
     // No funds moved — deposit is only pending until the PSP callback confirms it (A2).
     const walletRes = await request(app).get(`/members/${memberId}/wallet`);
     expect(walletRes.body.balance).toBe('0.000000000000000000');
+  });
+
+  it('defaults turnoverMultiplier to 1 when omitted', async () => {
+    const memberId = await createMember('bob02');
+
+    const res = await request(app).post('/deposits').send({ memberId, amount: '50.00' });
+
+    expect(res.status).toBe(201);
+    expect(res.body.turnoverMultiplier).toBe(1);
+  });
+
+  it('accepts a turnoverMultiplier of 0 (no wagering required to withdraw)', async () => {
+    const memberId = await createMember('bob03');
+
+    const res = await request(app)
+      .post('/deposits')
+      .send({ memberId, amount: '50.00', turnoverMultiplier: 0 });
+
+    expect(res.status).toBe(201);
   });
 
   it('rejects a non-positive amount', async () => {
@@ -45,15 +65,29 @@ describe('POST /deposits', () => {
 
     const res = await request(app)
       .post('/deposits')
-      .send({ member_id: memberId, amount: '0', turnover_multiplier: '3' });
+      .send({ memberId, amount: '0', turnoverMultiplier: 3 });
 
     expect(res.status).toBe(400);
+  });
+
+  it('rejects a negative or non-integer turnoverMultiplier', async () => {
+    const memberId = await createMember('carol02');
+
+    const negative = await request(app)
+      .post('/deposits')
+      .send({ memberId, amount: '50.00', turnoverMultiplier: -1 });
+    expect(negative.status).toBe(400);
+
+    const fractional = await request(app)
+      .post('/deposits')
+      .send({ memberId, amount: '50.00', turnoverMultiplier: 1.5 });
+    expect(fractional.status).toBe(400);
   });
 
   it('returns 404 for a member with no wallet', async () => {
     const res = await request(app)
       .post('/deposits')
-      .send({ member_id: '00000000-0000-0000-0000-000000000000', amount: '50.00', turnover_multiplier: '3' });
+      .send({ memberId: '00000000-0000-0000-0000-000000000000', amount: '50.00', turnoverMultiplier: 3 });
 
     expect(res.status).toBe(404);
   });

@@ -20,9 +20,10 @@ interface PspAdapter {
 }
 
 interface NormalizedEvent {
-  pspReference: string;
+  pspRef: string;
   status: 'completed' | 'failed';
-  amount?: string; // for cross-checking against the stored deposit, where the PSP provides it
+  amount?: string; // cross-checked against the stored deposit; mismatch -> 409, deposit stays
+                    // pending rather than being marked failed (see DECISIONS.md)
 }
 ```
 
@@ -77,6 +78,8 @@ is purely an adapter-and-routing concern layered in front of it.
                                                   │ handlePspCallback  │  unchanged from A2:
                                                   │ (shared pipeline)  │  lock deposit row (FOR UPDATE)
                                                   └───────────────────┘  → status check (no-op if done)
+                                                            │            → amount cross-check (409 if
+                                                            │              mismatched, stays pending)
                                                             │            → credit wallet + ledger row
                                                             ▼
                                                   ┌───────────────────┐

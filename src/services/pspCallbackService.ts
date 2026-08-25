@@ -7,11 +7,15 @@ export type PspCallbackStatus = 'completed' | 'failed';
 export type PspCallbackOutcome =
   | { outcome: 'not_found' }
   | { outcome: 'already_processed'; deposit: Deposit }
+  | { outcome: 'amount_mismatch'; deposit: Deposit; expectedAmount: string; callbackAmount: string }
   | { outcome: 'processed'; deposit: Deposit };
 
 export async function handlePspCallback(
   pspReference: string,
   status: PspCallbackStatus,
+  // Spec: "The amount in the callback may differ from the deposit amount. Decide what to do and
+  // document it." Optional because not every caller may echo it back, but checked whenever present.
+  callbackAmount?: string,
 ): Promise<PspCallbackOutcome> {
   return sequelize.transaction(async (t) => {
     // Lock the deposit row first. A second, concurrent call for the same psp_reference blocks here
@@ -38,7 +42,20 @@ export async function handlePspCallback(
       return { outcome: 'processed', deposit };
     }
 
-    // status === 'completed': credit the wallet and accrue the turnover requirement.
+    // status === 'completed'. If the PSP's reported amount disagrees with what we quoted at deposit
+    // creation, don't credit an amount we can't verify against a fixed, known-good number: reject
+    // this callback attempt without transitioning the deposit's state (it stays 'pending', so a
+    // corrected retry or manual reconciliation can still land later) — see DECISIONS.md.
+    if (callbackAmount !== undefined && !dec(callbackAmount).isEqualTo(dec(deposit.amount))) {
+      return {
+        outcome: 'amount_mismatch',
+        deposit,
+        expectedAmount: deposit.amount,
+        callbackAmount,
+      };
+    }
+
+    // Credit the wallet and accrue the turnover requirement.
     // Lock order is always deposit -> wallet (see plan.md §6) so two transactions can never deadlock
     // by locking the same two rows in opposite order.
     const wallet = await Wallet.findOne({
@@ -52,7 +69,7 @@ export async function handlePspCallback(
 
     const amount = dec(deposit.amount);
     const newBalance = dec(wallet.balance).plus(amount);
-    const newTurnoverRequired = dec(wallet.turnoverRequired).plus(amount.times(dec(deposit.turnoverMultiplier)));
+    const newTurnoverRequired = dec(wallet.turnoverRequired).plus(amount.times(deposit.turnoverMultiplier));
 
     await wallet.update(
       {

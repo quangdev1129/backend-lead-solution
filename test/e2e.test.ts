@@ -43,10 +43,10 @@ describe('End-to-end: deposit -> callback -> wager -> withdrawal', () => {
     expect(wallet.balance).toBe('0.000000000000000000');
     expect(wallet.turnoverRequired).toBe('0.000000000000000000');
 
-    // 2. Deposit created -> Pending, no funds moved yet.
+    // 2. Deposit created -> Pending, no funds moved yet. turnoverMultiplier 1 (an integer, per spec).
     const depositRes = await request(app)
       .post('/deposits')
-      .send({ member_id: memberId, amount: '100.00', turnover_multiplier: '0.5' });
+      .send({ memberId, amount: '100.00', turnoverMultiplier: 1 });
     expect(depositRes.status).toBe(201);
     expect(depositRes.body.status).toBe('pending');
 
@@ -54,46 +54,62 @@ describe('End-to-end: deposit -> callback -> wager -> withdrawal', () => {
     expect(wallet.balance).toBe('0.000000000000000000');
 
     // 3. Withdrawal attempted too early -> blocked, no turnover accrued yet.
-    const earlyWithdrawal = await request(app).post('/withdrawals').send({ member_id: memberId, amount: '10' });
+    const earlyWithdrawal = await request(app).post('/withdrawals').send({ memberId, amount: '10' });
     expect(earlyWithdrawal.status).toBe(422);
 
-    // 4. PSP confirms the deposit -> balance credited, turnover_required set (100 * 0.5 = 50).
+    // 4. PSP confirms the deposit (amount matches what was quoted) -> balance credited,
+    // turnover_required set (100 * 1 = 100).
     const callbackRes = await request(app)
       .post('/psp/callbacks')
-      .send({ psp_reference: depositRes.body.psp_reference, status: 'completed' });
+      .send({ pspRef: depositRes.body.pspRef, status: 'completed', amount: '100.00' });
     expect(callbackRes.status).toBe(200);
     expect(callbackRes.body.status).toBe('completed');
 
     wallet = await getWallet(memberId);
     expect(wallet.balance).toBe('100.000000000000000000');
-    expect(wallet.turnoverRequired).toBe('50.000000000000000000');
+    expect(wallet.turnoverRequired).toBe('100.000000000000000000');
     expect(wallet.turnoverAccrued).toBe('0.000000000000000000');
 
     // 5. Withdrawal still blocked -> funds are there, but turnover isn't met yet.
-    const stillBlocked = await request(app).post('/withdrawals').send({ member_id: memberId, amount: '10' });
+    const stillBlocked = await request(app).post('/withdrawals').send({ memberId, amount: '10' });
     expect(stillBlocked.status).toBe(422);
+    expect(stillBlocked.body.details.turnoverOutstanding).toBe('100.000000000000000000');
 
     // 6. Wager partway -> turnover accrues but hasn't met the requirement.
-    const wager1 = await request(app).post(`/wallets/${wallet.id}/wagers`).send({ amount: '30' });
+    const wager1 = await request(app).post(`/wallets/${wallet.id}/wagers`).send({ amount: '60' });
     expect(wager1.status).toBe(201);
 
     wallet = await getWallet(memberId);
-    expect(wallet.balance).toBe('70.000000000000000000');
-    expect(wallet.turnoverAccrued).toBe('30.000000000000000000');
+    expect(wallet.balance).toBe('40.000000000000000000');
+    expect(wallet.turnoverAccrued).toBe('60.000000000000000000');
 
-    const partialBlocked = await request(app).post('/withdrawals').send({ member_id: memberId, amount: '10' });
+    const partialBlocked = await request(app).post('/withdrawals').send({ memberId, amount: '10' });
     expect(partialBlocked.status).toBe(422);
+    expect(partialBlocked.body.details.turnoverOutstanding).toBe('40.000000000000000000');
 
-    // 7. Wager the rest of the requirement -> turnover now satisfied (30 + 20 = 50).
-    const wager2 = await request(app).post(`/wallets/${wallet.id}/wagers`).send({ amount: '20' });
+    // 7. Wager the rest of the requirement -> turnover now satisfied (60 + 40 = 100). Balance is now
+    // fully drained by wagering (wagers are debit-only in this scope, see DECISIONS.md), so top up
+    // with a second deposit at multiplier 0 -> adds balance without raising turnoverRequired.
+    const wager2 = await request(app).post(`/wallets/${wallet.id}/wagers`).send({ amount: '40' });
     expect(wager2.status).toBe(201);
 
     wallet = await getWallet(memberId);
+    expect(wallet.balance).toBe('0.000000000000000000');
+    expect(wallet.turnoverAccrued).toBe('100.000000000000000000');
+
+    const topUpDeposit = await request(app)
+      .post('/deposits')
+      .send({ memberId, amount: '50.00', turnoverMultiplier: 0 });
+    await request(app)
+      .post('/psp/callbacks')
+      .send({ pspRef: topUpDeposit.body.pspRef, status: 'completed', amount: '50.00' });
+
+    wallet = await getWallet(memberId);
     expect(wallet.balance).toBe('50.000000000000000000');
-    expect(wallet.turnoverAccrued).toBe('50.000000000000000000');
+    expect(wallet.turnoverRequired).toBe('100.000000000000000000'); // unchanged: multiplier 0
 
     // 8. Withdrawal now unblocked -> succeeds, debits the wallet, Pending.
-    const withdrawalRes = await request(app).post('/withdrawals').send({ member_id: memberId, amount: '20' });
+    const withdrawalRes = await request(app).post('/withdrawals').send({ memberId, amount: '20' });
     expect(withdrawalRes.status).toBe(201);
     expect(withdrawalRes.body.status).toBe('pending');
 
@@ -101,9 +117,9 @@ describe('End-to-end: deposit -> callback -> wager -> withdrawal', () => {
     expect(wallet.balance).toBe('30.000000000000000000');
     // Turnover isn't consumed by a withdrawal under the cumulative-gate model (see DECISIONS.md) —
     // it stays satisfied for any further withdrawal within the remaining balance.
-    expect(wallet.turnoverAccrued).toBe('50.000000000000000000');
+    expect(wallet.turnoverAccrued).toBe('100.000000000000000000');
 
-    const secondWithdrawal = await request(app).post('/withdrawals').send({ member_id: memberId, amount: '30' });
+    const secondWithdrawal = await request(app).post('/withdrawals').send({ memberId, amount: '30' });
     expect(secondWithdrawal.status).toBe(201);
 
     wallet = await getWallet(memberId);

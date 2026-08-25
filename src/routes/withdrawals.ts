@@ -14,7 +14,7 @@ const positiveDecimalString = z.string().refine((v) => {
 }, 'must be a positive decimal string');
 
 const createWithdrawalBody = z.object({
-  member_id: z.string().uuid(),
+  memberId: z.string().uuid(),
   amount: positiveDecimalString,
 });
 
@@ -22,14 +22,14 @@ withdrawalsRouter.post('/', async (req, res, next) => {
   try {
     const body = createWithdrawalBody.parse(req.body);
     const withdrawal = await withdrawalService.createWithdrawal({
-      memberId: body.member_id,
+      memberId: body.memberId,
       amount: body.amount,
     });
 
     res.status(201).json({
       id: withdrawal.id,
-      member_id: withdrawal.memberId,
-      wallet_id: withdrawal.walletId,
+      memberId: withdrawal.memberId,
+      walletId: withdrawal.walletId,
       amount: withdrawal.amount,
       status: withdrawal.status,
     });

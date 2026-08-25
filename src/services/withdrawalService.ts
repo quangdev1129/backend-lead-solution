@@ -22,8 +22,15 @@ export async function createWithdrawal(params: CreateWithdrawalParams): Promise<
       throw new NotFoundError(`No wallet for member ${params.memberId}`);
     }
 
-    if (dec(wallet.turnoverAccrued).isLessThan(dec(wallet.turnoverRequired))) {
-      throw new UnprocessableError('turnover requirement not met');
+    const turnoverRequired = dec(wallet.turnoverRequired);
+    const turnoverAccrued = dec(wallet.turnoverAccrued);
+    if (turnoverAccrued.isLessThan(turnoverRequired)) {
+      // Spec: "return 422 with a body that tells the client how much turnover is still outstanding."
+      throw new UnprocessableError('turnover requirement not met', {
+        turnoverRequired: turnoverRequired.toFixed(18),
+        turnoverAccrued: turnoverAccrued.toFixed(18),
+        turnoverOutstanding: turnoverRequired.minus(turnoverAccrued).toFixed(18),
+      });
     }
 
     const amount = dec(params.amount);
