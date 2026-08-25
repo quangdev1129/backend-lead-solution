@@ -70,6 +70,30 @@ describe('POST /deposits', () => {
     expect(res.status).toBe(400);
   });
 
+  it.each([
+    ['0.0000000000000000009', 'invalid-amount-01'], // would be rounded by Postgres
+    ['1000000000000000000', 'invalid-amount-02'], // overflows DECIMAL(36,18)
+    ['1e2', 'invalid-amount-03'],
+    ['+10.00', 'invalid-amount-04'],
+    ['01.00', 'invalid-amount-05'],
+  ])('rejects a non-canonical or out-of-range amount: %s', async (amount, username) => {
+    const memberId = await createMember(username);
+
+    const res = await request(app).post('/deposits').send({ memberId, amount, turnoverMultiplier: 1 });
+
+    expect(res.status).toBe(400);
+  });
+
+  it('accepts the DECIMAL(36,18) precision boundary without changing it', async () => {
+    const memberId = await createMember('boundary01');
+    const amount = '999999999999999999.999999999999999999';
+
+    const res = await request(app).post('/deposits').send({ memberId, amount, turnoverMultiplier: 0 });
+
+    expect(res.status).toBe(201);
+    expect(res.body.amount).toBe(amount);
+  });
+
   it('rejects a negative or non-integer turnoverMultiplier', async () => {
     const memberId = await createMember('carol02');
 
@@ -82,6 +106,11 @@ describe('POST /deposits', () => {
       .post('/deposits')
       .send({ memberId, amount: '50.00', turnoverMultiplier: 1.5 });
     expect(fractional.status).toBe(400);
+
+    const outsideDatabaseRange = await request(app)
+      .post('/deposits')
+      .send({ memberId, amount: '50.00', turnoverMultiplier: 2_147_483_648 });
+    expect(outsideDatabaseRange.status).toBe(400);
   });
 
   it('returns 404 for a member with no wallet', async () => {

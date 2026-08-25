@@ -52,6 +52,16 @@ describe('POST /wallets/:walletId/wagers', () => {
     expect(res.status).toBe(422);
   });
 
+  it('rejects an amount that would require database rounding', async () => {
+    const walletId = await createFundedWallet('precision-wager', '10.00');
+
+    const res = await request(app)
+      .post(`/wallets/${walletId}/wagers`)
+      .send({ amount: '0.0000000000000000009' });
+
+    expect(res.status).toBe(400);
+  });
+
   it('rejects a malformed walletId with 400, not 500', async () => {
     const res = await request(app).post('/wallets/not-a-uuid/wagers').send({ amount: '10' });
     expect(res.status).toBe(400);

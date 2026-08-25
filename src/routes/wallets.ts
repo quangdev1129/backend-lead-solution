@@ -1,21 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import * as wagerService from '../services/wagerService';
-import { dec } from '../lib/money';
-import { parseUuidParam } from '../lib/validation';
+import { parseUuidParam, positiveDecimalAmountSchema } from '../lib/validation';
 
 export const walletsRouter = Router();
 
-const positiveDecimalString = z.string().refine((v) => {
-  try {
-    return dec(v).isGreaterThan(0);
-  } catch {
-    return false;
-  }
-}, 'must be a positive decimal string');
-
 const placeWagerBody = z.object({
-  amount: positiveDecimalString,
+  amount: positiveDecimalAmountSchema,
 });
 
 walletsRouter.post('/:walletId/wagers', async (req, res, next) => {

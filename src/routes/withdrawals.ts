@@ -1,21 +1,13 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import * as withdrawalService from '../services/withdrawalService';
-import { dec } from '../lib/money';
+import { positiveDecimalAmountSchema } from '../lib/validation';
 
 export const withdrawalsRouter = Router();
 
-const positiveDecimalString = z.string().refine((v) => {
-  try {
-    return dec(v).isGreaterThan(0);
-  } catch {
-    return false;
-  }
-}, 'must be a positive decimal string');
-
 const createWithdrawalBody = z.object({
   memberId: z.string().uuid(),
-  amount: positiveDecimalString,
+  amount: positiveDecimalAmountSchema,
 });
 
 withdrawalsRouter.post('/', async (req, res, next) => {

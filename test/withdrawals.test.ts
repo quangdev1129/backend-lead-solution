@@ -79,6 +79,17 @@ describe('POST /withdrawals', () => {
     expect(res.body.details).toBeUndefined();
   });
 
+  it('rejects an amount that would require database rounding', async () => {
+    const memberId = await createMember('precision-withdrawal');
+    await depositAndConfirm(memberId, '10.00', 0);
+
+    const res = await request(app)
+      .post('/withdrawals')
+      .send({ memberId, amount: '0.0000000000000000009' });
+
+    expect(res.status).toBe(400);
+  });
+
   it('prevents double-spending the balance under concurrent withdrawals', async () => {
     const memberId = await createMember('noah01');
     await depositAndConfirm(memberId, '99.00', 0); // multiplier 0 -> immediately unlocked

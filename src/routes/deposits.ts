@@ -1,25 +1,15 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import * as depositService from '../services/depositService';
-import { dec } from '../lib/money';
+import { positiveDecimalAmountSchema, turnoverMultiplierSchema } from '../lib/validation';
 
 export const depositsRouter = Router();
 
-// A "positive decimal string" gate, reusing money.ts's dec() (which already rejects anything
-// BigNumber can't parse as finite) instead of re-implementing decimal validation here.
-const positiveDecimalString = z.string().refine((v) => {
-  try {
-    return dec(v).isGreaterThan(0);
-  } catch {
-    return false;
-  }
-}, 'must be a positive decimal string');
-
 const createDepositBody = z.object({
   memberId: z.string().uuid(),
-  amount: positiveDecimalString,
+  amount: positiveDecimalAmountSchema,
   // Spec: "turnoverMultiplier is an integer >= 0. Default 1."
-  turnoverMultiplier: z.number().int().nonnegative().optional().default(1),
+  turnoverMultiplier: turnoverMultiplierSchema.optional().default(1),
 });
 
 depositsRouter.post('/', async (req, res, next) => {
