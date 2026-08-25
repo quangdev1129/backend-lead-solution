@@ -2,14 +2,16 @@ import { sequelize } from '../db/sequelize';
 import { Wallet, Wager, WalletTx } from '../db/models';
 import { dec } from '../lib/money';
 import { NotFoundError, UnprocessableError } from '../lib/errors';
+import { logger } from '../lib/logger';
 
 export interface PlaceWagerParams {
   walletId: string;
   amount: string;
+  requestId?: string;
 }
 
 export async function placeWager(params: PlaceWagerParams): Promise<Wager> {
-  return sequelize.transaction(async (t) => {
+  const wager = await sequelize.transaction(async (t) => {
     // Lock the wallet row so concurrent wagers against the same wallet serialize instead of all
     // reading the same stale balance and all debiting against it (the overdraft race).
     const wallet = await Wallet.findOne({
@@ -24,6 +26,13 @@ export async function placeWager(params: PlaceWagerParams): Promise<Wager> {
     const amount = dec(params.amount);
     const balance = dec(wallet.balance);
     if (balance.isLessThan(amount)) {
+      logger.warn('wager.rejected', {
+        requestId: params.requestId,
+        walletId: wallet.id,
+        amount: params.amount,
+        balance: wallet.balance,
+        reason: 'insufficient_balance',
+      });
       throw new UnprocessableError('insufficient balance');
     }
 
@@ -53,4 +62,13 @@ export async function placeWager(params: PlaceWagerParams): Promise<Wager> {
 
     return wager;
   });
+
+  logger.info('wager.placed', {
+    requestId: params.requestId,
+    wagerId: wager.id,
+    memberId: wager.memberId,
+    walletId: wager.walletId,
+    amount: wager.amount,
+  });
+  return wager;
 }

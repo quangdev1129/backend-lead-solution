@@ -2,14 +2,16 @@ import { sequelize } from '../db/sequelize';
 import { Wallet, Withdrawal, WalletTx } from '../db/models';
 import { dec } from '../lib/money';
 import { NotFoundError, UnprocessableError } from '../lib/errors';
+import { logger } from '../lib/logger';
 
 export interface CreateWithdrawalParams {
   memberId: string;
   amount: string;
+  requestId?: string;
 }
 
 export async function createWithdrawal(params: CreateWithdrawalParams): Promise<Withdrawal> {
-  return sequelize.transaction(async (t) => {
+  const withdrawal = await sequelize.transaction(async (t) => {
     // Lock the wallet row. This is what stops two concurrent withdrawal requests from both reading
     // "turnover ok, balance ok" and both debiting — the second one blocks here until the first
     // commits, then re-checks against the now-updated balance.
@@ -26,16 +28,33 @@ export async function createWithdrawal(params: CreateWithdrawalParams): Promise<
     const turnoverAccrued = dec(wallet.turnoverAccrued);
     if (turnoverAccrued.isLessThan(turnoverRequired)) {
       // Spec: "return 422 with a body that tells the client how much turnover is still outstanding."
-      throw new UnprocessableError('turnover requirement not met', {
+      const details = {
         turnoverRequired: turnoverRequired.toFixed(18),
         turnoverAccrued: turnoverAccrued.toFixed(18),
         turnoverOutstanding: turnoverRequired.minus(turnoverAccrued).toFixed(18),
+      };
+      logger.warn('withdrawal.rejected', {
+        requestId: params.requestId,
+        memberId: params.memberId,
+        walletId: wallet.id,
+        amount: params.amount,
+        reason: 'turnover_requirement_not_met',
+        ...details,
       });
+      throw new UnprocessableError('turnover requirement not met', details);
     }
 
     const amount = dec(params.amount);
     const balance = dec(wallet.balance);
     if (balance.isLessThan(amount)) {
+      logger.warn('withdrawal.rejected', {
+        requestId: params.requestId,
+        memberId: params.memberId,
+        walletId: wallet.id,
+        amount: params.amount,
+        balance: wallet.balance,
+        reason: 'insufficient_balance',
+      });
       throw new UnprocessableError('insufficient balance');
     }
 
@@ -62,4 +81,14 @@ export async function createWithdrawal(params: CreateWithdrawalParams): Promise<
 
     return withdrawal;
   });
+
+  logger.info('withdrawal.created', {
+    requestId: params.requestId,
+    withdrawalId: withdrawal.id,
+    memberId: withdrawal.memberId,
+    walletId: withdrawal.walletId,
+    amount: withdrawal.amount,
+    status: withdrawal.status,
+  });
+  return withdrawal;
 }

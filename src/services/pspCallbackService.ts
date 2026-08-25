@@ -1,6 +1,7 @@
 import { sequelize } from '../db/sequelize';
 import { Deposit, Wallet, WalletTx } from '../db/models';
 import { dec } from '../lib/money';
+import { logger } from '../lib/logger';
 
 export type PspCallbackStatus = 'completed' | 'failed';
 
@@ -20,8 +21,9 @@ export async function handlePspCallback(
   pspReference: string,
   status: PspCallbackStatus,
   callbackAmount: string,
+  requestId?: string,
 ): Promise<PspCallbackOutcome> {
-  return sequelize.transaction(async (t) => {
+  const result = await sequelize.transaction(async (t): Promise<PspCallbackOutcome> => {
     // Lock the deposit row first. A second, concurrent call for the same psp_reference blocks here
     // until this transaction commits or rolls back — that's what makes the whole handler idempotent
     // under concurrent duplicate delivery, not just sequential duplicate delivery.
@@ -110,4 +112,17 @@ export async function handlePspCallback(
     await deposit.update({ status: 'completed' }, { transaction: t });
     return { outcome: 'processed', deposit };
   });
+
+  logger.info('psp.callback_handled', {
+    requestId,
+    pspRef: pspReference,
+    requestedStatus: status,
+    callbackAmount,
+    outcome: result.outcome,
+    ...(result.outcome !== 'not_found' && {
+      depositId: result.deposit.id,
+      depositStatus: result.deposit.status,
+    }),
+  });
+  return result;
 }

@@ -19,6 +19,7 @@ depositsRouter.post('/', async (req, res, next) => {
       memberId: body.memberId,
       amount: body.amount,
       turnoverMultiplier: body.turnoverMultiplier,
+      requestId: res.locals.requestId,
     });
 
     res.status(201).json({

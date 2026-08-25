@@ -128,6 +128,21 @@ pending deposit stays pending, and a terminal deposit stays in its existing term
 - The comparison also runs for duplicate deliveries, so an inconsistent retry is not acknowledged
   as a valid duplicate.
 
+## Operational logging
+
+The service emits newline-delimited JSON to stdout so container infrastructure can collect it without
+a logging dependency. Each request receives an `x-request-id` (a valid supplied ID is propagated;
+otherwise one is generated), plus a completion event with method, path, status, and duration. Domain
+events record deposit creation, every PSP callback outcome, accepted/rejected wagers, and
+accepted/rejected withdrawals. Unexpected errors include a serialized stack; expected validation and
+domain failures are warnings.
+
+Logs deliberately exclude raw request/PSP payloads, secrets, signatures, and usernames. Transaction,
+member, wallet, reference, and amount fields remain financially sensitive audit data, so production
+access and retention must be restricted accordingly. Logging happens outside successful transaction
+callbacks where possible, and the logger swallows serialization/sink failures: losing observability is
+an alertable operational failure, but it must never turn a committed money operation into an HTTP 500.
+
 ## Corrections from a spec re-read
 
 A deliberate re-read against the spec's literal example payloads (rather than a paraphrased summary
@@ -162,8 +177,8 @@ quality — not auth, deployment, or exhaustive trivial coverage):
 - Input validation enforces canonical positive decimal strings that fit `DECIMAL(36,18)` exactly,
   plus UUID and PostgreSQL integer bounds. Product-level policies such as per-transaction limits and
   currency support remain out of scope.
-- No rate limiting, structured logging/observability, or pagination on any list-shaped resource
-  (none of A1–A4 needed one).
+- No rate limiting, metrics, distributed tracing, or pagination on any list-shaped resource. The
+  structured logs provide the correlation and audit baseline; production metrics/traces remain next.
 
 ## AI usage disclosure
 

@@ -16,6 +16,7 @@ withdrawalsRouter.post('/', async (req, res, next) => {
     const withdrawal = await withdrawalService.createWithdrawal({
       memberId: body.memberId,
       amount: body.amount,
+      requestId: res.locals.requestId,
     });
 
     res.status(201).json({

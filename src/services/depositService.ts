@@ -3,11 +3,13 @@ import { sequelize } from '../db/sequelize';
 import { Deposit } from '../db/models';
 import { getWalletByMemberId } from './memberService';
 import { NotFoundError } from '../lib/errors';
+import { logger } from '../lib/logger';
 
 export interface CreateDepositParams {
   memberId: string;
   amount: string;
   turnoverMultiplier: number;
+  requestId?: string;
 }
 
 // No real PSP is wired up for this exercise. In a real integration this reference would come back
@@ -25,7 +27,7 @@ export async function createDeposit(params: CreateDepositParams): Promise<Deposi
   // Single-row insert — no other row is touched until the PSP callback confirms the deposit
   // (see pspCallbackService), so this doesn't strictly need a transaction, but wrapping it keeps
   // the "multi-step write = transaction" habit consistent as this function grows.
-  return sequelize.transaction(async (t) => {
+  const deposit = await sequelize.transaction(async (t) => {
     return Deposit.create(
       {
         memberId: params.memberId,
@@ -38,4 +40,16 @@ export async function createDeposit(params: CreateDepositParams): Promise<Deposi
       { transaction: t },
     );
   });
+
+  logger.info('deposit.created', {
+    requestId: params.requestId,
+    depositId: deposit.id,
+    memberId: deposit.memberId,
+    walletId: deposit.walletId,
+    pspRef: deposit.pspReference,
+    amount: deposit.amount,
+    turnoverMultiplier: deposit.turnoverMultiplier,
+    status: deposit.status,
+  });
+  return deposit;
 }

@@ -13,7 +13,7 @@ walletsRouter.post('/:walletId/wagers', async (req, res, next) => {
   try {
     const walletId = parseUuidParam(req.params.walletId, 'walletId');
     const body = placeWagerBody.parse(req.body);
-    const wager = await wagerService.placeWager({ walletId, amount: body.amount });
+    const wager = await wagerService.placeWager({ walletId, amount: body.amount, requestId: res.locals.requestId });
 
     res.status(201).json({
       id: wager.id,

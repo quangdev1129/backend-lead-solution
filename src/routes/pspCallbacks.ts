@@ -15,7 +15,12 @@ const callbackBody = z.object({
 pspCallbacksRouter.post('/', async (req, res, next) => {
   try {
     const body = callbackBody.parse(req.body);
-    const result = await pspCallbackService.handlePspCallback(body.pspRef, body.status, body.amount);
+    const result = await pspCallbackService.handlePspCallback(
+      body.pspRef,
+      body.status,
+      body.amount,
+      res.locals.requestId,
+    );
 
     if (result.outcome === 'not_found') {
       // Unknown reference: acknowledged, not an error we crash on — nothing to process.

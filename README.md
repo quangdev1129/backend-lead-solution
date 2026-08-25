@@ -24,6 +24,10 @@ npm run dev          # starts the API on :3000
 
 If port 5439 clashes with something on your machine, change it in `docker-compose.yml` and `.env`.
 
+Logs are newline-delimited JSON on stdout. Set `LOG_LEVEL` to `debug`, `info`, `warn`, `error`, or
+`silent` (`info` by default; tests default to `silent`). Every HTTP response includes an
+`x-request-id` that appears in its completion and error logs.
+
 ## Layout
 
 ```

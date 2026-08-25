@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { sequelize } from '../src/db/sequelize';
+import { logger } from '../src/lib/logger';
 import '../src/db/models';
 
 const app = createApp();
@@ -39,6 +40,32 @@ describe('POST /deposits', () => {
     // No funds moved — deposit is only pending until the PSP callback confirms it (A2).
     const walletRes = await request(app).get(`/members/${memberId}/wallet`);
     expect(walletRes.body.balance).toBe('0.000000000000000000');
+  });
+
+  it('correlates the deposit audit event with the HTTP request ID', async () => {
+    const memberId = await createMember('logged-deposit');
+    const info = jest.spyOn(logger, 'info');
+
+    try {
+      const res = await request(app)
+        .post('/deposits')
+        .set('x-request-id', 'deposit-request-1')
+        .send({ memberId, amount: '25.00', turnoverMultiplier: 1 });
+
+      expect(res.status).toBe(201);
+      expect(res.headers['x-request-id']).toBe('deposit-request-1');
+      expect(info).toHaveBeenCalledWith(
+        'deposit.created',
+        expect.objectContaining({
+          requestId: 'deposit-request-1',
+          depositId: res.body.id,
+          walletId: res.body.walletId,
+          amount: '25.000000000000000000',
+        }),
+      );
+    } finally {
+      info.mockRestore();
+    }
   });
 
   it('defaults turnoverMultiplier to 1 when omitted', async () => {
